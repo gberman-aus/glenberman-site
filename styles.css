@@ -147,7 +147,22 @@ main { position: relative; overflow-x: clip; }
   max-width: 100%;
   aspect-ratio: 1;
   margin: 0 auto 30px;
+  touch-action: pan-y;  /* sideways strokes reveal the portrait; vertical ones still scroll */
 }
+
+/* Caption the script places in the square on devices that cannot hover,
+   until the square is first touched. The script positions it; this is its
+   look and its fade. */
+.stipple-hint {
+  font-family: var(--font-body);
+  font-style: italic;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  color: var(--color-neutral-700);
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+.stipple-hint.is-shown { opacity: 1; }
 
 /* Plain photo, shown only when JavaScript is off. */
 .portrait-fallback {

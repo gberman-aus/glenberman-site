@@ -15,6 +15,9 @@
  *   - The pointer reveals the portrait dots it passes near, leaving a short bright trail. Revealed dots stay revealed;
  *     nothing reveals them but the pointer. A fresh random dot layout on every page load.
  *   - All dots flee the pointer and spring back (not for visitors with prefers-reduced-motion).
+ *   - On devices that cannot hover, a short caption in the square invites a touch, and goes once the square is touched.
+ *     A tap reveals a whole spot; a finger drawn across the square reveals along its path (give the placeholder
+ *     touch-action: pan-y so sideways strokes reach the script while vertical ones still scroll).
  *   - Nothing is drawn when the square is off screen, the tab is hidden, or nothing has changed since the last frame.
  *
  * No dependencies. Call once per placeholder. Returns { destroy() }.
@@ -36,10 +39,12 @@
     reveal: 0.2,                // radius within which the pointer reveals dots, fraction of the square's width
     paint: 0.12,                // share of a dot revealed per frame at the centre of the pointer's reach: slow passes reveal fully, quick ones partly
     ink: '#17171c',             // dot colour
+    hint: 'Touch to reveal',    // shown in the square on devices that cannot hover, until the first touch; '' for none (styled via .stipple-hint)
     maxPixelRatio: 2            // cap on devicePixelRatio, for performance
   };
 
   var LEVELS = 9;      // alpha steps used when drawing partly revealed portrait dots
+  var LINGER = 450;    // ms a touch keeps acting after the finger lifts, so a tap reveals a whole spot rather than a frame's worth
   var SIDE = 1.7725;   // dots are squares of the same area as a circle of radius `dot`: side = radius * sqrt(pi)
 
   function StipplePortrait(anchor, options) {
@@ -58,6 +63,26 @@
 
     // Visitors who ask for reduced motion keep the reveal, but dots do not flee the pointer or swell in its trail.
     var still = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    // Without a hovering pointer nothing would ever hint that the square hides something, so touch-only devices get a
+    // caption in the square (opacity handled by the .stipple-hint / .is-shown classes) until it is first touched.
+    var hint = null, hintTimer = 0;
+    if (o.hint && root.matchMedia && root.matchMedia('(hover: none)').matches) {
+      hint = document.createElement('span');
+      hint.className = 'stipple-hint';
+      hint.setAttribute('aria-hidden', 'true');
+      hint.textContent = o.hint;
+      hint.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;white-space:nowrap;';
+      anchor.appendChild(hint);
+      hintTimer = setTimeout(function () { if (hint) hint.className += ' is-shown'; }, 1200);
+    }
+    function dismissHint() {
+      if (!hint) return;
+      var el = hint; hint = null;
+      clearTimeout(hintTimer);
+      el.className = 'stipple-hint';
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1000);
+    }
 
     // Positions are in units of the square's width, with the square at 0..1 and the canvas covering -halo..1+halo.
     var n = 0, ns = 0;                                   // dots in total; the first ns are the scatter, the rest the portrait
@@ -78,16 +103,26 @@
 
     // The pointer is tracked on the window (the canvas sits behind the text and takes no events) in client coordinates,
     // and mapped onto the square each frame, so scrolling under a resting pointer counts as pointer movement.
-    var p = { cx: 0, cy: 0, on: false, changed: false };
+    var p = { cx: 0, cy: 0, on: false, changed: false }, lift = 0;
     function move(e) { p.cx = e.clientX; p.cy = e.clientY; p.on = p.changed = true; }
     function off() { if (p.on) p.changed = true; p.on = false; }
-    function out(e) { if (!e.relatedTarget) off(); }                      // pointer left the window
-    function up(e) { if (e.pointerType !== 'mouse') off(); }               // finger or pen lifted
+    function out(e) { if (e.pointerType === 'mouse' && !e.relatedTarget) off(); }   // mouse left the window (a lifted touch also fires this)
+    function down(e) {
+      move(e);
+      if (e.pointerType === 'mouse') return;
+      clearTimeout(lift);
+      if (hint) {   // first touch inside the square dismisses the hint
+        var r = anchor.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) dismissHint();
+      }
+    }
+    function up(e) { if (e.pointerType !== 'mouse') { clearTimeout(lift); lift = setTimeout(off, LINGER); } }   // finger or pen lifted: linger, then stop
+    function cancel(e) { if (e.pointerType !== 'mouse') { clearTimeout(lift); off(); } }                     // the touch became a scroll
     root.addEventListener('pointermove', move, { passive: true });
-    root.addEventListener('pointerdown', move, { passive: true });
+    root.addEventListener('pointerdown', down, { passive: true });
     root.addEventListener('pointerout', out, { passive: true });
     root.addEventListener('pointerup', up, { passive: true });
-    root.addEventListener('pointercancel', up, { passive: true });
+    root.addEventListener('pointercancel', cancel, { passive: true });
     root.addEventListener('blur', off);
 
     var visible = true, io = null;
@@ -198,9 +233,10 @@
       destroy: function () {
         dead = true; cancelAnimationFrame(raf);
         root.removeEventListener('resize', fit);
-        root.removeEventListener('pointermove', move); root.removeEventListener('pointerdown', move);
+        root.removeEventListener('pointermove', move); root.removeEventListener('pointerdown', down);
         root.removeEventListener('pointerout', out); root.removeEventListener('pointerup', up);
-        root.removeEventListener('pointercancel', up); root.removeEventListener('blur', off);
+        root.removeEventListener('pointercancel', cancel); root.removeEventListener('blur', off);
+        clearTimeout(lift); dismissHint();
         if (io) io.disconnect();
         if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
       }
