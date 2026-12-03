@@ -2,6 +2,14 @@ name: Build and deploy site
 
 # Rebuilds index.html from content.json and publishes to GitHub Pages
 # on every push to main (e.g. when you edit content.json on github.com).
+#
+# Build and deploy are separate jobs on purpose. When deploy-pages ran in the
+# same job, straight after the upload, it sometimes looked the artifact up
+# before GitHub's listing showed it and failed with "No artifacts named
+# github-pages were found" (actions/deploy-pages issues 451 and 458). A
+# second job starts a little later, by which time the artifact is listed; and
+# if the deploy does fail, "Re-run failed jobs" re-runs only the deploy
+# instead of uploading a second copy of the artifact.
 
 on:
   push:
@@ -18,11 +26,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - name: Build index.html from content.json
@@ -30,5 +35,13 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4
