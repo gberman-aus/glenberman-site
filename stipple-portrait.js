@@ -1,4 +1,4 @@
-/* stipple-portrait.js — interactive stippled portrait, hidden in a square of scattered dots until the pointer reveals it.
+/* stipple-portrait.js — interactive stippled portrait, hidden in a field of scattered dots until the pointer reveals it.
  *
  * Usage:
  *   <div id="portrait" style="position:relative;width:420px;aspect-ratio:1" role="img" aria-label="Stippled portrait of …"></div>
@@ -6,9 +6,11 @@
  *   <script>StipplePortrait(document.getElementById('portrait'));</script>
  *
  * The element you pass is a placeholder that reserves the portrait's square. The script puts a canvas inside it
- * (absolutely positioned, somewhat larger than the square, behind the page's text) and draws:
- *   - A sparse random scatter of dots filling the square at the density of the portrait's own background, and
- *     thinning out beyond its edges until it dissolves into the page. This is all a visitor sees at first.
+ * (absolutely positioned, behind the page's text) that spans the whole width of the window and reaches some way
+ * above and below the square, and draws:
+ *   - A sparse random scatter of dots: full density inside the square (the density of the portrait's own background),
+ *     thinning out gradually to nothing at the window's sides and over `above` / `below` of the square's width
+ *     vertically. This is all a visitor sees at first.
  *   - The portrait, as the surplus of dots above that scatter, with its edges feathered. It starts invisible.
  *
  * Behaviour:
@@ -32,7 +34,8 @@
     density: DEFAULT_DENSITY,   // URL or data URI of the density map (must be same-origin or CORS-enabled)
     count: 16000,               // dots the square holds at full density (scatter and portrait together)
     scatter: 4,                 // density-map level (0..255) of the always-visible scatter; the portrait is the surplus above it
-    halo: 0.3,                  // how far beyond the square the scatter thins out to nothing, as a fraction of the square's width
+    above: 0.3,                 // how far above the square the scatter thins out to nothing, as a fraction of the square's width (never past the top of the page)
+    below: 0.8,                 // the same below the square. Sideways it always thins out to nothing at the window's edges.
     feather: 0.1,               // fraction of the square's width over which the portrait's edges dissolve into the scatter
     dot: 0.0013,                // dot radius as a fraction of the square's width
     reach: 0.065,               // pointer repel radius, fraction of the square's width
@@ -40,24 +43,28 @@
     paint: 0.12,                // share of a dot revealed per frame at the centre of the pointer's reach: slow passes reveal fully, quick ones partly
     ink: '#17171c',             // dot colour
     hint: 'Touch to reveal',    // shown in the square on devices that cannot hover, until the first touch; '' for none (styled via .stipple-hint)
-    maxPixelRatio: 2            // cap on devicePixelRatio, for performance
+    maxPixelRatio: 2,           // cap on devicePixelRatio, for performance
+    maxPixels: 16e6             // cap on the canvas's pixel count (lowers the pixel ratio on very wide windows; Safari refuses larger canvases)
   };
 
   var LEVELS = 9;      // alpha steps used when drawing partly revealed portrait dots
   var LINGER = 450;    // ms a touch keeps acting after the finger lifts, so a tap reveals a whole spot rather than a frame's worth
   var SIDE = 1.7725;   // dots are squares of the same area as a circle of radius `dot`: side = radius * sqrt(pi)
 
+  function arrays(n) {
+    return { n: n, hx: new Float32Array(n), hy: new Float32Array(n), x: new Float32Array(n), y: new Float32Array(n),
+             vx: new Float32Array(n), vy: new Float32Array(n), glow: new Float32Array(n) };
+  }
+
   function StipplePortrait(anchor, options) {
     var o = {}, k;
     for (k in DEFAULTS) o[k] = DEFAULTS[k];
     for (k in (options || {})) o[k] = options[k];
 
-    // The canvas extends `halo` beyond the square on every side. z-index -1 puts it behind the page's text.
-    var h = o.halo, span = 1 + 2 * h, pc = (100 * h).toFixed(3) + '%', ps = (100 * span).toFixed(3) + '%';
     var canvas = document.createElement('canvas');
     canvas.className = 'stipple-field';
     canvas.setAttribute('aria-hidden', 'true');
-    canvas.style.cssText = 'position:absolute;left:-' + pc + ';top:-' + pc + ';width:' + ps + ';height:' + ps + ';pointer-events:none;z-index:-1;';
+    canvas.style.cssText = 'position:absolute;pointer-events:none;z-index:-1;';   // z-index -1 puts it behind the page's text
     anchor.appendChild(canvas);
     var ctx = canvas.getContext('2d');
 
@@ -84,22 +91,48 @@
       setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1000);
     }
 
-    // Positions are in units of the square's width, with the square at 0..1 and the canvas covering -halo..1+halo.
-    var n = 0, ns = 0;                                   // dots in total; the first ns are the scatter, the rest the portrait
-    var hx, hy, x, y, vx, vy, glow, seen, level, order;  // home, position, velocity, trail glow, pointer reveal (portrait only), alpha bucket
+    // Positions are in units of the square's width, with the square at 0..1. The canvas covers u0..u1 across (the
+    // window's width) and v0..v1 down. `sc` is the scatter, regenerated whenever that extent changes; `pt` the portrait.
+    var sc = arrays(0), pt = arrays(0), seen = new Float32Array(0), level = new Uint8Array(0), order = new Int32Array(0);
     var counts = new Int32Array(LEVELS);
+    var aW = 0, u0 = 0, u1 = 1, v0 = 0, v1 = 1, scale = 1, dpr = 1, dirty = true, perSquare = 0;
 
-    var W = 0, dpr = 1, dirty = true;
+    // Size and place the canvas: the window's full width, `above` and `below` beyond the square (but not past the top of
+    // the page). Called on resize; regenerates the scatter if the extent it must fill has changed.
     function fit() {
-      var r = canvas.getBoundingClientRect(), d = Math.min(root.devicePixelRatio || 1, o.maxPixelRatio);
-      var w = Math.max(200, Math.round(r.width * d));
-      if (w === W && d === dpr) return;
-      W = w; dpr = d;
-      canvas.width = canvas.height = W;
+      var a = anchor.getBoundingClientRect(), w = a.width || 1;
+      var pageTop = a.top + root.pageYOffset;
+      var vw = document.documentElement.clientWidth;
+      var up = Math.min(o.above * w, pageTop), down = o.below * w;
+      var left = -a.left, width = vw, top = -up, height = w + up + down;
+      var nu0 = left / w, nu1 = (left + width) / w, nv0 = top / w, nv1 = (top + height) / w;
+      var d = Math.min(root.devicePixelRatio || 1, o.maxPixelRatio);
+      d = Math.min(d, Math.sqrt(o.maxPixels / (width * height)));
+      var changed = w !== aW || nu0 !== u0 || nu1 !== u1 || nv0 !== v0 || nv1 !== v1;
+      if (!changed && d === dpr) return;
+      aW = w; u0 = nu0; u1 = nu1; v0 = nv0; v1 = nv1; dpr = d; scale = w * d;
+      canvas.style.left = left + 'px'; canvas.style.top = top + 'px';
+      canvas.style.width = width + 'px'; canvas.style.height = height + 'px';
+      canvas.width = Math.max(1, Math.round(width * d)); canvas.height = Math.max(1, Math.round(height * d));
+      if (changed && perSquare) buildScatter();
       dirty = true;
     }
-    fit();
     root.addEventListener('resize', fit);
+
+    // Scatter: the square's share of `count` at the scatter level over the canvas, kept with a weight that is 1 inside
+    // the square and falls smoothly to 0 at the canvas's edges (by an elliptical blend of the sideways and vertical distances).
+    function buildScatter() {
+      var hl = Math.max(1e-3, -u0), hr = Math.max(1e-3, u1 - 1), ht = Math.max(1e-3, -v0), hb = Math.max(1e-3, v1 - 1);
+      var cand = Math.round(perSquare * (u1 - u0) * (v1 - v0)), xs = [], ys = [], i;
+      for (i = 0; i < cand; i++) {
+        var u = u0 + Math.random() * (u1 - u0), v = v0 + Math.random() * (v1 - v0);
+        var qx = u < 0 ? -u / hl : u > 1 ? (u - 1) / hr : 0, qy = v < 0 ? -v / ht : v > 1 ? (v - 1) / hb : 0;
+        var q = Math.sqrt(qx * qx + qy * qy);
+        if (q < 1 && Math.random() < 1 - q * q * (3 - 2 * q)) { xs.push(u); ys.push(v); }
+      }
+      sc = arrays(xs.length);
+      for (i = 0; i < sc.n; i++) { sc.x[i] = sc.hx[i] = xs[i]; sc.y[i] = sc.hy[i] = ys[i]; }
+    }
 
     // The pointer is tracked on the window (the canvas sits behind the text and takes no events) in client coordinates,
     // and mapped onto the square each frame, so scrolling under a resting pointer counts as pointer movement.
@@ -150,29 +183,42 @@
         sumW += w[i];
       }
       var np = Math.round(o.count * sumW / sumV);
-      // Scatter: the square's share of `count` at the scatter level, extended over the halo and thinned there by distance
-      // from the square (smoothly to nothing at `halo`). Candidates are thrown over the whole canvas and kept by that weight.
-      var perSquare = o.count * o.scatter * S * S / sumV, cand = Math.round(perSquare * span * span);
-      var sxs = [], sys = [];
-      for (i = 0; i < cand; i++) {
-        var u = Math.random() * span - h, t = Math.random() * span - h;
-        var du = Math.max(-u, 0, u - 1), dt = Math.max(-t, 0, t - 1), q = Math.sqrt(du * du + dt * dt) / h;
-        if (q < 1 && Math.random() < 1 - q * q * (3 - 2 * q)) { sxs.push(u); sys.push(t); }
-      }
-      ns = sxs.length; n = ns + np;
-      hx = new Float32Array(n); hy = new Float32Array(n); x = new Float32Array(n); y = new Float32Array(n);
-      vx = new Float32Array(n); vy = new Float32Array(n); glow = new Float32Array(n); seen = new Float32Array(n);
-      level = new Uint8Array(n); order = new Int32Array(n);
-      for (i = 0; i < ns; i++) { x[i] = hx[i] = sxs[i]; y[i] = hy[i] = sys[i]; }
+      pt = arrays(np); seen = new Float32Array(np); level = new Uint8Array(np); order = new Int32Array(np);
       // Portrait: fresh random layout on every load, rejection-sampled against the weights.
-      for (var j = ns, guard = 0; j < n && guard < np * 2000; guard++) {
+      for (var j = 0, guard = 0; j < np && guard < np * 2000; guard++) {
         var qx = Math.random(), qy = Math.random();
-        if (Math.random() * 255 < w[(qy * S | 0) * S + (qx * S | 0)]) { x[j] = hx[j] = qx; y[j] = hy[j] = qy; j++; }
+        if (Math.random() * 255 < w[(qy * S | 0) * S + (qx * S | 0)]) { pt.x[j] = pt.hx[j] = qx; pt.y[j] = pt.hy[j] = qy; j++; }
       }
-      n = j;   // (only short of ns + np if the map is nearly black)
+      pt.n = j;   // (only short of np if the map is nearly black)
+      perSquare = o.count * o.scatter * S * S / sumV;   // scatter dots per square's area
+      aW = 0; fit();                                    // force a first fit, which builds the scatter
       raf = requestAnimationFrame(loop);
     };
     img.src = o.density;
+
+    // Physics for one set of dots: spring home, flee the pointer, glow when it passes near; the portrait's `seen` accumulates the reveal.
+    // Returns whether anything will look different next frame (a dot moving, a glow decaying, a reveal still accumulating).
+    function step(s, isPortrait, qx, qy, on) {
+      var r = o.reach, r2 = r * r, rv = o.reveal, rv2 = rv * rv, paint = o.paint, moving = false;
+      var hx = s.hx, hy = s.hy, x = s.x, y = s.y, vx = s.vx, vy = s.vy, glow = s.glow;
+      for (var i = 0; i < s.n; i++) {
+        var ax = (hx[i] - x[i]) * 0.05, ay = (hy[i] - y[i]) * 0.05, tg = 0;
+        if (on) {
+          var dx = x[i] - qx, dy = y[i] - qy, d2 = dx * dx + dy * dy;
+          if (d2 < rv2) {
+            var d = Math.sqrt(d2) + 1e-5;
+            if (d2 < r2 && !still) { var fl = (1 - d / r) * 0.007; ax += dx / d * fl; ay += dy / d * fl; }
+            var q = 1 - d / rv; tg = q * q * (3 - 2 * q);
+            if (isPortrait) seen[i] = Math.min(1, seen[i] + tg * paint);
+          }
+        }
+        var nx = (vx[i] + ax) * 0.84, ny = (vy[i] + ay) * 0.84;
+        vx[i] = nx; vy[i] = ny; x[i] += nx; y[i] += ny;
+        var gl = glow[i] = Math.max(tg, glow[i] * 0.95);
+        if (nx * nx + ny * ny > 1e-8 || (gl > tg && gl > 0.02) || (tg > 0.1 && isPortrait && seen[i] < 1)) moving = true;
+      }
+      return moving;
+    }
 
     var moving = false, lastSY = 0;
     function loop() {
@@ -184,45 +230,39 @@
       if (!(dirty || p.changed || moving || scrolled)) return;
       dirty = false; p.changed = false; lastSY = syo;
 
-      var r = canvas.getBoundingClientRect(), k = span / r.width;
-      var qx = (p.cx - r.left) * k - h, qy = (p.cy - r.top) * k - h, on = p.on;
-      var rr = o.reach, r2 = rr * rr, rv = o.reveal, rv2 = rv * rv, paint = o.paint;
-      var scale = W / span, rad = Math.max(0.7, o.dot * scale), side = rad * SIDE, swell = still ? 0 : 0.5 * side;
+      var a = anchor.getBoundingClientRect();
+      var qx = (p.cx - a.left) / aW, qy = (p.cy - a.top) / aW, on = p.on;
+      var rad = Math.max(0.7, o.dot * scale), side = rad * SIDE, swell = still ? 0 : 0.5 * side;
       var top = LEVELS - 1, i, j, sd;
-      moving = false;
-      counts.fill(0);
-      for (i = 0; i < n; i++) {
-        // Spring home, flee the pointer, glow when it passes near; portrait dots also accumulate their reveal.
-        var ax = (hx[i] - x[i]) * 0.05, ay = (hy[i] - y[i]) * 0.05, tg = 0;
-        if (on) {
-          var dx = x[i] - qx, dy = y[i] - qy, d2 = dx * dx + dy * dy;
-          if (d2 < rv2) {
-            var d = Math.sqrt(d2) + 1e-5;
-            if (d2 < r2 && !still) { var fl = (1 - d / rr) * 0.007; ax += dx / d * fl; ay += dy / d * fl; }
-            var q = 1 - d / rv; tg = q * q * (3 - 2 * q);
-            if (i >= ns) seen[i] = Math.min(1, seen[i] + tg * paint);
-          }
-        }
-        var nx = (vx[i] + ax) * 0.84, ny = (vy[i] + ay) * 0.84;
-        vx[i] = nx; vy[i] = ny; x[i] += nx; y[i] += ny;
-        var gl = glow[i] = Math.max(tg, glow[i] * 0.95);
-        // Something will look different next frame: the dot is moving, its glow is decaying, or its reveal is still accumulating.
-        if (nx * nx + ny * ny > 1e-8 || (gl > tg && gl > 0.02) || (tg > 0.1 && i >= ns && seen[i] < 1)) moving = true;
-        // Alpha bucket: scatter dots are always full ink; a portrait dot shows what the pointer has revealed plus the trail's glow.
-        counts[level[i] = i < ns ? top : Math.round(Math.min(1, seen[i] + 0.6 * gl) * top)]++;
-      }
-      for (i = 1, j = 0; i < LEVELS; i++) { var c = counts[i]; counts[i] = j; j += c; }   // start of each bucket; level 0 is invisible and skipped
-      for (i = 0; i < n; i++) if (level[i]) order[counts[level[i]]++] = i;                // now counts[lv] is the end of bucket lv
+      moving = step(sc, false, qx, qy, on);
+      if (step(pt, true, qx, qy, on)) moving = true;
 
-      ctx.clearRect(0, 0, W, W);
+      // Portrait dots are bucketed by alpha level (counting sort): what the pointer has revealed plus the trail's glow.
+      counts.fill(0);
+      for (i = 0; i < pt.n; i++) counts[level[i] = Math.round(Math.min(1, seen[i] + 0.6 * pt.glow[i]) * top)]++;
+      for (i = 1, j = 0; i < LEVELS; i++) { var c = counts[i]; counts[i] = j; j += c; }   // start of each bucket; level 0 is invisible and skipped
+      for (i = 0; i < pt.n; i++) if (level[i]) order[counts[level[i]]++] = i;             // now counts[lv] is the end of bucket lv
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = o.ink;
-      for (var lv = 1, s0 = 0; lv <= top; s0 = counts[lv], lv++) {
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      for (i = 0; i < sc.n; i++) {   // scatter: always full ink
+        sd = side + swell * sc.glow[i];
+        ctx.rect((sc.x[i] - u0) * scale - sd / 2, (sc.y[i] - v0) * scale - sd / 2, sd, sd);
+      }
+      for (j = top > 1 ? counts[top - 1] : 0; j < counts[top]; j++) {   // fully revealed portrait dots join the same path
+        i = order[j]; sd = side + swell * pt.glow[i];
+        ctx.rect((pt.x[i] - u0) * scale - sd / 2, (pt.y[i] - v0) * scale - sd / 2, sd, sd);
+      }
+      ctx.fill();
+      for (var lv = 1, s0 = 0; lv < top; s0 = counts[lv], lv++) {   // partly revealed portrait dots, one path per alpha level
         if (counts[lv] === s0) continue;
         ctx.globalAlpha = lv / top;
         ctx.beginPath();
         for (j = s0; j < counts[lv]; j++) {
-          i = order[j]; sd = side + swell * glow[i];
-          ctx.rect((x[i] + h) * scale - sd / 2, (y[i] + h) * scale - sd / 2, sd, sd);
+          i = order[j]; sd = side + swell * pt.glow[i];
+          ctx.rect((pt.x[i] - u0) * scale - sd / 2, (pt.y[i] - v0) * scale - sd / 2, sd, sd);
         }
         ctx.fill();
       }

@@ -97,12 +97,7 @@ main a:hover {
 }
 
 /* — masthead — */
-/* overflow-x: clip keeps the portrait's canvas, which overhangs its square
-   by 30% on every side, from widening the page on narrow screens. As on
-   html above, `clip` doesn't make a scroll container, so the sticky title
-   still works. The 680px main leaves 130px either side of the 420px square,
-   so on wide screens nothing is actually clipped. */
-main { position: relative; overflow-x: clip; }
+main { position: relative; }
 
 /* Sticky title: as you scroll, the h1 itself shrinks and settles into a
    slim header bar pinned to the top. CSS scroll-driven animation, no
@@ -137,9 +132,9 @@ main { position: relative; overflow-x: clip; }
 
 /* Placeholder for the portrait, centered above the title: an empty box that
    reserves its square. stipple-portrait.js puts its canvas inside (absolutely
-   positioned, overhanging the square so the scatter can thin out around it,
-   behind the text), hence position: relative. The portrait scrolls away with
-   the page, leaving the sticky title pinned at the top. */
+   positioned, hence position: relative; sized by the script to the window's
+   full width and some way above and below the square, behind the text). The
+   portrait scrolls away with the page, leaving the sticky title pinned. */
 .portrait {
   position: relative;
   display: block;
