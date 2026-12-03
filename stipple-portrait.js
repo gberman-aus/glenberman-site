@@ -6,8 +6,9 @@
  *   <script>StipplePortrait(document.getElementById('portrait'));</script>
  *
  * The element you pass is a placeholder that reserves the portrait's square. The script puts a canvas inside it
- * (absolutely positioned, behind the page's text) that spans the whole width of the window and reaches some way
- * above and below the square, and draws:
+ * (absolutely positioned, z-index 2: over the page's text, which the tiny dots don't hurt, and over the sticky
+ * title's backing, so the pinned title never hides the dots) that spans the whole width of the window and reaches
+ * some way above and below the square, and draws:
  *   - A sparse random scatter of dots: full density inside the square (the density of the portrait's own background),
  *     thinning out gradually to nothing at the window's sides and over `above` / `below` of the square's width
  *     vertically. This is all a visitor sees at first.
@@ -17,9 +18,9 @@
  *   - The pointer reveals the portrait dots it passes near, leaving a short bright trail. Revealed dots stay revealed;
  *     nothing reveals them but the pointer. A fresh random dot layout on every page load.
  *   - All dots flee the pointer and spring back (not for visitors with prefers-reduced-motion).
- *   - On devices that cannot hover, a short caption in the square invites a touch, and goes once the square is touched.
- *     A tap reveals a whole spot; a finger drawn across the square reveals along its path (give the placeholder
- *     touch-action: pan-y so sideways strokes reach the script while vertical ones still scroll).
+ *   - On touch screens a tap, or the touch that starts a scroll, reveals a whole spot; a finger drawn across the square
+ *     reveals along its path (give the placeholder touch-action: pan-y so sideways strokes reach the script while
+ *     vertical ones still scroll).
  *   - Nothing is drawn when the square is off screen, the tab is hidden, or nothing has changed since the last frame.
  *
  * No dependencies. Call once per placeholder. Returns { destroy() }.
@@ -42,13 +43,12 @@
     reveal: 0.2,                // radius within which the pointer reveals dots, fraction of the square's width
     paint: 0.12,                // share of a dot revealed per frame at the centre of the pointer's reach: slow passes reveal fully, quick ones partly
     ink: '#17171c',             // dot colour
-    hint: 'Touch to reveal',    // shown in the square on devices that cannot hover, until the first touch; '' for none (styled via .stipple-hint)
     maxPixelRatio: 2,           // cap on devicePixelRatio, for performance
     maxPixels: 16e6             // cap on the canvas's pixel count (lowers the pixel ratio on very wide windows; Safari refuses larger canvases)
   };
 
   var LEVELS = 9;      // alpha steps used when drawing partly revealed portrait dots
-  var LINGER = 450;    // ms a touch keeps acting after the finger lifts, so a tap reveals a whole spot rather than a frame's worth
+  var LINGER = 450;    // ms a touch keeps acting after it ends, so a tap (or the touch that starts a scroll) reveals a whole spot
   var SIDE = 1.7725;   // dots are squares of the same area as a circle of radius `dot`: side = radius * sqrt(pi)
 
   function arrays(n) {
@@ -64,32 +64,14 @@
     var canvas = document.createElement('canvas');
     canvas.className = 'stipple-field';
     canvas.setAttribute('aria-hidden', 'true');
-    canvas.style.cssText = 'position:absolute;pointer-events:none;z-index:-1;';   // z-index -1 puts it behind the page's text
+    // z-index 2 puts the dots above the page's text (they are far too small to hurt it) and above the sticky title's
+    // backing (z-index 1 in styles.css), so the title hides the text scrolling under it but never the dots.
+    canvas.style.cssText = 'position:absolute;pointer-events:none;z-index:2;';
     anchor.appendChild(canvas);
     var ctx = canvas.getContext('2d');
 
     // Visitors who ask for reduced motion keep the reveal, but dots do not flee the pointer or swell in its trail.
     var still = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
-
-    // Without a hovering pointer nothing would ever hint that the square hides something, so touch-only devices get a
-    // caption in the square (opacity handled by the .stipple-hint / .is-shown classes) until it is first touched.
-    var hint = null, hintTimer = 0;
-    if (o.hint && root.matchMedia && root.matchMedia('(hover: none)').matches) {
-      hint = document.createElement('span');
-      hint.className = 'stipple-hint';
-      hint.setAttribute('aria-hidden', 'true');
-      hint.textContent = o.hint;
-      hint.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;white-space:nowrap;';
-      anchor.appendChild(hint);
-      hintTimer = setTimeout(function () { if (hint) hint.className += ' is-shown'; }, 1200);
-    }
-    function dismissHint() {
-      if (!hint) return;
-      var el = hint; hint = null;
-      clearTimeout(hintTimer);
-      el.className = 'stipple-hint';
-      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1000);
-    }
 
     // Positions are in units of the square's width, with the square at 0..1. The canvas covers u0..u1 across (the
     // window's width) and v0..v1 down. `sc` is the scatter, regenerated whenever that extent changes; `pt` the portrait.
@@ -140,22 +122,15 @@
     function move(e) { p.cx = e.clientX; p.cy = e.clientY; p.on = p.changed = true; }
     function off() { if (p.on) p.changed = true; p.on = false; }
     function out(e) { if (e.pointerType === 'mouse' && !e.relatedTarget) off(); }   // mouse left the window (a lifted touch also fires this)
-    function down(e) {
-      move(e);
-      if (e.pointerType === 'mouse') return;
-      clearTimeout(lift);
-      if (hint) {   // first touch inside the square dismisses the hint
-        var r = anchor.getBoundingClientRect();
-        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) dismissHint();
-      }
-    }
-    function up(e) { if (e.pointerType !== 'mouse') { clearTimeout(lift); lift = setTimeout(off, LINGER); } }   // finger or pen lifted: linger, then stop
-    function cancel(e) { if (e.pointerType !== 'mouse') { clearTimeout(lift); off(); } }                     // the touch became a scroll
+    function down(e) { move(e); if (e.pointerType !== 'mouse') clearTimeout(lift); }
+    // Finger or pen lifted, or the touch turned into a scroll: keep acting for a moment, so a tap, and the touch that
+    // starts a scroll, each reveal a whole spot rather than a frame's worth.
+    function up(e) { if (e.pointerType !== 'mouse') { clearTimeout(lift); lift = setTimeout(off, LINGER); } }
     root.addEventListener('pointermove', move, { passive: true });
     root.addEventListener('pointerdown', down, { passive: true });
     root.addEventListener('pointerout', out, { passive: true });
     root.addEventListener('pointerup', up, { passive: true });
-    root.addEventListener('pointercancel', cancel, { passive: true });
+    root.addEventListener('pointercancel', up, { passive: true });
     root.addEventListener('blur', off);
 
     var visible = true, io = null;
@@ -275,8 +250,8 @@
         root.removeEventListener('resize', fit);
         root.removeEventListener('pointermove', move); root.removeEventListener('pointerdown', down);
         root.removeEventListener('pointerout', out); root.removeEventListener('pointerup', up);
-        root.removeEventListener('pointercancel', cancel); root.removeEventListener('blur', off);
-        clearTimeout(lift); dismissHint();
+        root.removeEventListener('pointercancel', up); root.removeEventListener('blur', off);
+        clearTimeout(lift);
         if (io) io.disconnect();
         if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
       }
