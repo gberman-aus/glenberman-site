@@ -1,6 +1,6 @@
 /* glenberman.com — "Classical" design system, production build.
-   Editorial, book-like: color as stroke (never fill), hairline rules,
-   justified body copy. All values come from the tokens below. */
+   Editorial, book-like: color as stroke (never fill), generous spacing in
+   place of rules, justified body copy. All values come from the tokens below. */
 
 /* — fonts (self-hosted, SIL Open Font License) — */
 @font-face {
@@ -34,7 +34,6 @@
   --color-accent-700: #7d5411;
   --color-neutral-700: #605d5d;
   --color-neutral-800: #444141;
-  --color-divider: color-mix(in srgb, #201f1d 16%, transparent);
 
   --font-heading: "Cormorant Garamond", Georgia, serif;
   --font-body: "Lora", Georgia, serif;
@@ -102,31 +101,35 @@ main { position: relative; }
 /* Sticky title: as you scroll, the h1 itself shrinks and settles into a
    slim header bar pinned to the top. CSS scroll-driven animation, no
    JavaScript; browsers without animation-timeline support just get the
-   normal static title (and no pinned header). */
+   normal static title (and no pinned header).
+
+   Layering: the title must hide the text that scrolls up under it but not
+   the dots of the portrait's scatter. So the h1 gets no z-index (no stacking
+   context of its own); its opaque page-coloured backing is a pseudo-element
+   at z-index 1, the dots canvas sits at z-index 2 (set by the script), and
+   the title's text, wrapped in a span by build.py, at z-index 3. */
 @supports (animation-timeline: scroll()) {
   h1 {
     position: sticky;
     top: 0;
-    z-index: 20;
-    animation: title-shrink linear both, title-backing linear both;
-    animation-timeline: scroll(), scroll();
-    animation-range: 0px 220px, 240px 380px;
+    animation: title-shrink linear both;
+    animation-timeline: scroll();
+    animation-range: 0px 220px;
   }
+  h1::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--color-bg);
+  }
+  h1 > span { position: relative; z-index: 3; }
   @keyframes title-shrink {
     to {
       font-size: 17px;
       letter-spacing: 0.02em;
       padding: 13px 0;
     }
-  }
-  /* Opaque page-coloured backing, so content can't scroll up through the
-     pinned title. It is only painted in once the title is about to pin
-     (the 240–380px range ends before the title reaches the top on any
-     screen width), so the dots thinning out below the portrait show
-     through it at rest. */
-  @keyframes title-backing {
-    from { background-color: transparent; }
-    to { background-color: var(--color-bg); }
   }
 }
 
@@ -145,19 +148,6 @@ main { position: relative; }
   touch-action: pan-y;  /* sideways strokes reveal the portrait; vertical ones still scroll */
 }
 
-/* Caption the script places in the square on devices that cannot hover,
-   until the square is first touched. The script positions it; this is its
-   look and its fade. */
-.stipple-hint {
-  font-family: var(--font-body);
-  font-style: italic;
-  font-size: 14px;
-  letter-spacing: 0.02em;
-  color: var(--color-neutral-700);
-  opacity: 0;
-  transition: opacity 0.7s ease;
-}
-.stipple-hint.is-shown { opacity: 1; }
 
 /* Plain photo, shown only when JavaScript is off. */
 .portrait-fallback {
@@ -196,7 +186,6 @@ h1 {
 /* — sections — */
 section {
   margin-top: 60px;
-  border-top: 1px solid var(--color-divider);
   padding-top: 24px;
 }
 section + section { margin-top: 52px; }
@@ -255,7 +244,6 @@ h2 {
 /* — footer — */
 footer {
   margin-top: 60px;
-  border-top: 1px solid var(--color-divider);
   padding-top: 24px;
   display: flex;
   flex-wrap: wrap;
@@ -282,6 +270,7 @@ footer a::after { content: "\2009\2197"; font-size: 11px; }  /* thin space + ↗
 @media print {
   body { background: #fff; color: #000; animation: none; }
   h1 { position: static; animation: none; background: none; }
+  h1::before { display: none; }
   .portrait, .portrait-fallback { display: none; }
   main { max-width: 100%; padding: 0; }
   main a, footer a { color: #000; background: none; }

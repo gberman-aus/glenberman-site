@@ -141,7 +141,7 @@ def render_footer(footer):
 
 
 blocks = [
-    f'    <h1>{inline(CONTENT["name"])}</h1>',
+    f'    <h1><span>{inline(CONTENT["name"])}</span></h1>',   # the span lets the title's text sit above its backing (see styles.css)
     f'    <p class="focus">{inline(CONTENT["focus"])}</p>',
     f'    <p class="roles">{inline(CONTENT["roles"])}</p>',
 ]

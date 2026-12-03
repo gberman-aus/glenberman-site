@@ -48,9 +48,9 @@ list — a project is just one Markdown string:
 - `index.html` — generated automatically from `content.json`. Don't edit by hand.
 - `template.html` — the page shell the content is poured into (rarely touched).
 - `build.py` — the script that turns `content.json` into `index.html`.
-- `styles.css` — design tokens and styles ("Classical" system: warm gold accent, hairline rules, justified body copy).
+- `styles.css` — design tokens and styles ("Classical" system: warm gold accent, spacing in place of rules, justified body copy).
 - `fonts/` — self-hosted Cormorant Garamond and Lora (both SIL Open Font License).
-- `stipple-portrait.js` — the interactive dotted portrait above the title. Visitors first see only a field of scattered dots, densest in the portrait's square and thinning out to the sides of the window and above and below; the portrait is revealed, permanently, wherever the pointer passes (on phones, a small "Touch to reveal" caption invites a tap), and every dot flees the pointer. The image it draws from is embedded in the file.
+- `stipple-portrait.js` — the interactive dotted portrait above the title. Visitors first see only a field of scattered dots, densest in the portrait's square and thinning out to the sides of the window and above and below; the portrait is revealed, permanently, wherever the pointer passes (on phones, touching the screen to scroll does it), and every dot flees the pointer. The image it draws from is embedded in the file.
 - `portrait.jpg` — the plain photo, shown only to visitors with JavaScript turned off.
 - `favicon.svg` — browser-tab icon ("GB").
 - `CNAME` — tells GitHub Pages to serve the site at glenberman.com.
