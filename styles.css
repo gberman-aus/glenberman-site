@@ -97,7 +97,12 @@ main a:hover {
 }
 
 /* — masthead — */
-main { position: relative; }
+/* overflow-x: clip keeps the portrait's canvas, which overhangs its square
+   by 30% on every side, from widening the page on narrow screens. As on
+   html above, `clip` doesn't make a scroll container, so the sticky title
+   still works. The 680px main leaves 130px either side of the 420px square,
+   so on wide screens nothing is actually clipped. */
+main { position: relative; overflow-x: clip; }
 
 /* Sticky title: as you scroll, the h1 itself shrinks and settles into a
    slim header bar pinned to the top. CSS scroll-driven animation, no
@@ -108,12 +113,9 @@ main { position: relative; }
     position: sticky;
     top: 0;
     z-index: 20;
-    /* Opaque page-coloured backing: invisible against the ground, but keeps
-       content from scrolling up through the pinned title. */
-    background: var(--color-bg);
-    animation: title-shrink linear both;
-    animation-timeline: scroll();
-    animation-range: 0px 220px;
+    animation: title-shrink linear both, title-backing linear both;
+    animation-timeline: scroll(), scroll();
+    animation-range: 0px 220px, 240px 380px;
   }
   @keyframes title-shrink {
     to {
@@ -122,18 +124,45 @@ main { position: relative; }
       padding: 13px 0;
     }
   }
+  /* Opaque page-coloured backing, so content can't scroll up through the
+     pinned title. It is only painted in once the title is about to pin
+     (the 240–380px range ends before the title reaches the top on any
+     screen width), so the dots thinning out below the portrait show
+     through it at rest. */
+  @keyframes title-backing {
+    from { background-color: transparent; }
+    to { background-color: var(--color-bg); }
+  }
 }
 
-/* Full portrait, centered above the title. It scrolls away with the page,
-   leaving the sticky title pinned at the top. */
+/* Placeholder for the portrait, centered above the title: an empty box that
+   reserves its square. stipple-portrait.js puts its canvas inside (absolutely
+   positioned, overhanging the square so the scatter can thin out around it,
+   behind the text), hence position: relative. The portrait scrolls away with
+   the page, leaving the sticky title pinned at the top. */
 .portrait {
+  position: relative;
   display: block;
   width: 420px;
   max-width: 100%;
   aspect-ratio: 1;
   margin: 0 auto 30px;
-  touch-action: pan-y;
+  touch-action: pan-y;  /* sideways strokes reveal the portrait; vertical ones still scroll */
 }
+
+/* Caption the script places in the square on devices that cannot hover,
+   until the square is first touched. The script positions it; this is its
+   look and its fade. */
+.stipple-hint {
+  font-family: var(--font-body);
+  font-style: italic;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  color: var(--color-neutral-700);
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+.stipple-hint.is-shown { opacity: 1; }
 
 /* Plain photo, shown only when JavaScript is off. */
 .portrait-fallback {

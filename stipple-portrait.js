@@ -1,19 +1,26 @@
-/* stipple-portrait.js — interactive stippled portrait.
+/* stipple-portrait.js — interactive stippled portrait, hidden in a square of scattered dots until the pointer reveals it.
  *
  * Usage:
- *   <canvas id="portrait" style="width:420px;aspect-ratio:1"></canvas>
+ *   <div id="portrait" style="position:relative;width:420px;aspect-ratio:1" role="img" aria-label="Stippled portrait of …"></div>
  *   <script src="stipple-portrait.js"></script>
  *   <script>StipplePortrait(document.getElementById('portrait'));</script>
  *
- * Behaviour:
- *   - A fresh random dot layout on every page load, weighted by a density map.
- *   - Dots appear already in place (no entrance animation).
- *   - Dots flee the pointer and spring back (not for visitors with prefers-reduced-motion).
- *   - Dots fade to invisible as time on the site passes (clock shared across pages in one tab via sessionStorage).
- *   - Once faded, the pointer reveals nearby dots, with a short trail.
- *   - Canvas is transparent; it draws only dots. Pauses when off screen or the tab is hidden.
+ * The element you pass is a placeholder that reserves the portrait's square. The script puts a canvas inside it
+ * (absolutely positioned, somewhat larger than the square, behind the page's text) and draws:
+ *   - A sparse random scatter of dots filling the square at the density of the portrait's own background, and
+ *     thinning out beyond its edges until it dissolves into the page. This is all a visitor sees at first.
+ *   - The portrait, as the surplus of dots above that scatter, with its edges feathered. It starts invisible.
  *
- * No dependencies. Call once per canvas. Returns { destroy() }.
+ * Behaviour:
+ *   - The pointer reveals the portrait dots it passes near, leaving a short bright trail. Revealed dots stay revealed;
+ *     nothing reveals them but the pointer. A fresh random dot layout on every page load.
+ *   - All dots flee the pointer and spring back (not for visitors with prefers-reduced-motion).
+ *   - On devices that cannot hover, a short caption in the square invites a touch, and goes once the square is touched.
+ *     A tap reveals a whole spot; a finger drawn across the square reveals along its path (give the placeholder
+ *     touch-action: pan-y so sideways strokes reach the script while vertical ones still scroll).
+ *   - Nothing is drawn when the square is off screen, the tab is hidden, or nothing has changed since the last frame.
+ *
+ * No dependencies. Call once per placeholder. Returns { destroy() }.
  */
 (function (root) {
   'use strict';
@@ -23,124 +30,200 @@
 
   var DEFAULTS = {
     density: DEFAULT_DENSITY,   // URL or data URI of the density map (must be same-origin or CORS-enabled)
-    count: 16000,               // number of dots
-    dot: 0.0013,                // dot radius as a fraction of canvas width
-    reach: 0.065,               // pointer repel radius, fraction of width
-    reveal: 0.2,                // radius within which the pointer brings faded dots back
-    fade: 60,                   // seconds on the site until fully faded; 0 or Infinity disables fading
+    count: 16000,               // dots the square holds at full density (scatter and portrait together)
+    scatter: 4,                 // density-map level (0..255) of the always-visible scatter; the portrait is the surplus above it
+    halo: 0.3,                  // how far beyond the square the scatter thins out to nothing, as a fraction of the square's width
+    feather: 0.1,               // fraction of the square's width over which the portrait's edges dissolve into the scatter
+    dot: 0.0013,                // dot radius as a fraction of the square's width
+    reach: 0.065,               // pointer repel radius, fraction of the square's width
+    reveal: 0.2,                // radius within which the pointer reveals dots, fraction of the square's width
+    paint: 0.12,                // share of a dot revealed per frame at the centre of the pointer's reach: slow passes reveal fully, quick ones partly
     ink: '#17171c',             // dot colour
-    storageKey: 'stippleSessionStart', // sessionStorage key holding the session start time; null = count from page load
+    hint: 'Touch to reveal',    // shown in the square on devices that cannot hover, until the first touch; '' for none (styled via .stipple-hint)
     maxPixelRatio: 2            // cap on devicePixelRatio, for performance
   };
 
-  function StipplePortrait(canvas, options) {
+  var LEVELS = 9;      // alpha steps used when drawing partly revealed portrait dots
+  var LINGER = 450;    // ms a touch keeps acting after the finger lifts, so a tap reveals a whole spot rather than a frame's worth
+  var SIDE = 1.7725;   // dots are squares of the same area as a circle of radius `dot`: side = radius * sqrt(pi)
+
+  function StipplePortrait(anchor, options) {
     var o = {}, k;
     for (k in DEFAULTS) o[k] = DEFAULTS[k];
     for (k in (options || {})) o[k] = options[k];
 
+    // The canvas extends `halo` beyond the square on every side. z-index -1 puts it behind the page's text.
+    var h = o.halo, span = 1 + 2 * h, pc = (100 * h).toFixed(3) + '%', ps = (100 * span).toFixed(3) + '%';
+    var canvas = document.createElement('canvas');
+    canvas.className = 'stipple-field';
+    canvas.setAttribute('aria-hidden', 'true');
+    canvas.style.cssText = 'position:absolute;left:-' + pc + ';top:-' + pc + ';width:' + ps + ';height:' + ps + ';pointer-events:none;z-index:-1;';
+    anchor.appendChild(canvas);
     var ctx = canvas.getContext('2d');
-    var n = o.count;
-    var hx = new Float32Array(n), hy = new Float32Array(n);   // home positions (0..1)
-    var x = new Float32Array(n), y = new Float32Array(n);     // current positions
-    var vx = new Float32Array(n), vy = new Float32Array(n);
-    var glow = new Float32Array(n);                           // per-dot reveal amount, decays over ~1s
 
-    // Time on site: measured from the first page of this tab's session, so it keeps running on pages without the portrait.
-    var start = Date.now();
-    if (o.storageKey) {
-      try {
-        var s = parseInt(sessionStorage.getItem(o.storageKey), 10);
-        if (s > 0 && s <= start) start = s; else sessionStorage.setItem(o.storageKey, String(start));
-      } catch (e) { /* storage unavailable: fall back to counting from page load */ }
+    // Visitors who ask for reduced motion keep the reveal, but dots do not flee the pointer or swell in its trail.
+    var still = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    // Without a hovering pointer nothing would ever hint that the square hides something, so touch-only devices get a
+    // caption in the square (opacity handled by the .stipple-hint / .is-shown classes) until it is first touched.
+    var hint = null, hintTimer = 0;
+    if (o.hint && root.matchMedia && root.matchMedia('(hover: none)').matches) {
+      hint = document.createElement('span');
+      hint.className = 'stipple-hint';
+      hint.setAttribute('aria-hidden', 'true');
+      hint.textContent = o.hint;
+      hint.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;white-space:nowrap;';
+      anchor.appendChild(hint);
+      hintTimer = setTimeout(function () { if (hint) hint.className += ' is-shown'; }, 1200);
+    }
+    function dismissHint() {
+      if (!hint) return;
+      var el = hint; hint = null;
+      clearTimeout(hintTimer);
+      el.className = 'stipple-hint';
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1000);
     }
 
-    var W = 0;
+    // Positions are in units of the square's width, with the square at 0..1 and the canvas covering -halo..1+halo.
+    var n = 0, ns = 0;                                   // dots in total; the first ns are the scatter, the rest the portrait
+    var hx, hy, x, y, vx, vy, glow, seen, level, order;  // home, position, velocity, trail glow, pointer reveal (portrait only), alpha bucket
+    var counts = new Int32Array(LEVELS);
+
+    var W = 0, dpr = 1, dirty = true;
     function fit() {
       var r = canvas.getBoundingClientRect(), d = Math.min(root.devicePixelRatio || 1, o.maxPixelRatio);
-      W = Math.max(200, Math.round(r.width * d));
+      var w = Math.max(200, Math.round(r.width * d));
+      if (w === W && d === dpr) return;
+      W = w; dpr = d;
       canvas.width = canvas.height = W;
+      dirty = true;
     }
     fit();
     root.addEventListener('resize', fit);
 
-    var p = { x: 0, y: 0, on: false };
-    function move(e) {
-      var r = canvas.getBoundingClientRect();
-      p.x = (e.clientX - r.left) / r.width; p.y = (e.clientY - r.top) / r.height; p.on = true;
+    // The pointer is tracked on the window (the canvas sits behind the text and takes no events) in client coordinates,
+    // and mapped onto the square each frame, so scrolling under a resting pointer counts as pointer movement.
+    var p = { cx: 0, cy: 0, on: false, changed: false }, lift = 0;
+    function move(e) { p.cx = e.clientX; p.cy = e.clientY; p.on = p.changed = true; }
+    function off() { if (p.on) p.changed = true; p.on = false; }
+    function out(e) { if (e.pointerType === 'mouse' && !e.relatedTarget) off(); }   // mouse left the window (a lifted touch also fires this)
+    function down(e) {
+      move(e);
+      if (e.pointerType === 'mouse') return;
+      clearTimeout(lift);
+      if (hint) {   // first touch inside the square dismisses the hint
+        var r = anchor.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) dismissHint();
+      }
     }
-    function leave() { p.on = false; }
-    function up(e) { if (e.pointerType !== 'mouse') p.on = false; }
-    canvas.addEventListener('pointermove', move);
-    canvas.addEventListener('pointerdown', move);
-    canvas.addEventListener('pointerleave', leave);
-    canvas.addEventListener('pointerup', up);
+    function up(e) { if (e.pointerType !== 'mouse') { clearTimeout(lift); lift = setTimeout(off, LINGER); } }   // finger or pen lifted: linger, then stop
+    function cancel(e) { if (e.pointerType !== 'mouse') { clearTimeout(lift); off(); } }                     // the touch became a scroll
+    root.addEventListener('pointermove', move, { passive: true });
+    root.addEventListener('pointerdown', down, { passive: true });
+    root.addEventListener('pointerout', out, { passive: true });
+    root.addEventListener('pointerup', up, { passive: true });
+    root.addEventListener('pointercancel', cancel, { passive: true });
+    root.addEventListener('blur', off);
 
     var visible = true, io = null;
     if ('IntersectionObserver' in root) {
-      io = new IntersectionObserver(function (e) { visible = e[0].isIntersecting; });
+      io = new IntersectionObserver(function (e) { visible = e[0].isIntersecting; dirty = true; });
       io.observe(canvas);
     }
-
-    var LV = 6, bx = [], by = [], cnt = new Int32Array(LV), i;
-    for (i = 0; i < LV; i++) { bx.push(new Float32Array(n)); by.push(new Float32Array(n)); }
-
-    // Visitors who ask for reduced motion keep the fade and reveal, but dots do not flee the pointer.
-    var still = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
     var raf = 0, dead = false;
     var img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = function () {
       if (dead) return;
-      // Fresh random layout on every load: rejection-sample positions against the density map.
       var S = img.naturalWidth, c = document.createElement('canvas');
       c.width = c.height = S;
       var g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(img, 0, 0, S, S);
       var d = g.getImageData(0, 0, S, S).data;
-      for (var j = 0, guard = 0; j < n && guard < n * 400; guard++) {
-        var px = Math.random(), py = Math.random();
-        if (Math.random() * 255 < d[((py * S | 0) * S + (px * S | 0)) * 4]) {
-          hx[j] = px; hy[j] = py;
-          x[j] = px; y[j] = py; j++; // dots start in place: no entrance animation
-        }
+      // Portrait weight = map value above the scatter level, feathered to zero at the edges of the square.
+      var w = new Float32Array(S * S), sumV = 0, sumW = 0, f = o.feather, i, v;
+      function edge(t) { t = Math.min(t, 1 - t); if (f <= 0 || t >= f) return 1; t /= f; return t * t * (3 - 2 * t); }
+      for (i = 0; i < S * S; i++) {
+        v = d[i * 4]; sumV += v;
+        w[i] = Math.max(0, v - o.scatter) * edge((i % S + 0.5) / S) * edge(((i / S | 0) + 0.5) / S);
+        sumW += w[i];
       }
+      var np = Math.round(o.count * sumW / sumV);
+      // Scatter: the square's share of `count` at the scatter level, extended over the halo and thinned there by distance
+      // from the square (smoothly to nothing at `halo`). Candidates are thrown over the whole canvas and kept by that weight.
+      var perSquare = o.count * o.scatter * S * S / sumV, cand = Math.round(perSquare * span * span);
+      var sxs = [], sys = [];
+      for (i = 0; i < cand; i++) {
+        var u = Math.random() * span - h, t = Math.random() * span - h;
+        var du = Math.max(-u, 0, u - 1), dt = Math.max(-t, 0, t - 1), q = Math.sqrt(du * du + dt * dt) / h;
+        if (q < 1 && Math.random() < 1 - q * q * (3 - 2 * q)) { sxs.push(u); sys.push(t); }
+      }
+      ns = sxs.length; n = ns + np;
+      hx = new Float32Array(n); hy = new Float32Array(n); x = new Float32Array(n); y = new Float32Array(n);
+      vx = new Float32Array(n); vy = new Float32Array(n); glow = new Float32Array(n); seen = new Float32Array(n);
+      level = new Uint8Array(n); order = new Int32Array(n);
+      for (i = 0; i < ns; i++) { x[i] = hx[i] = sxs[i]; y[i] = hy[i] = sys[i]; }
+      // Portrait: fresh random layout on every load, rejection-sampled against the weights.
+      for (var j = ns, guard = 0; j < n && guard < np * 2000; guard++) {
+        var qx = Math.random(), qy = Math.random();
+        if (Math.random() * 255 < w[(qy * S | 0) * S + (qx * S | 0)]) { x[j] = hx[j] = qx; y[j] = hy[j] = qy; j++; }
+      }
+      n = j;   // (only short of ns + np if the map is nearly black)
       raf = requestAnimationFrame(loop);
     };
     img.src = o.density;
 
+    var moving = false, lastSY = 0;
     function loop() {
       if (dead) return;
       raf = requestAnimationFrame(loop);
       if (!visible || document.hidden) return;
-      var fading = o.fade > 0 && isFinite(o.fade);
-      var base = fading ? Math.max(0, 1 - (Date.now() - start) / 1000 / o.fade) : 1;
-      var r2 = o.reach * o.reach, v2 = o.reveal * o.reveal, rad = Math.max(0.7, o.dot * W);
+      var syo = root.pageYOffset, scrolled = p.on && syo !== lastSY;
+      // Idle frames cost nothing: redraw only when something can have changed.
+      if (!(dirty || p.changed || moving || scrolled)) return;
+      dirty = false; p.changed = false; lastSY = syo;
+
+      var r = canvas.getBoundingClientRect(), k = span / r.width;
+      var qx = (p.cx - r.left) * k - h, qy = (p.cy - r.top) * k - h, on = p.on;
+      var rr = o.reach, r2 = rr * rr, rv = o.reveal, rv2 = rv * rv, paint = o.paint;
+      var scale = W / span, rad = Math.max(0.7, o.dot * scale), side = rad * SIDE, swell = still ? 0 : 0.5 * side;
+      var top = LEVELS - 1, i, j, sd;
+      moving = false;
+      counts.fill(0);
+      for (i = 0; i < n; i++) {
+        // Spring home, flee the pointer, glow when it passes near; portrait dots also accumulate their reveal.
+        var ax = (hx[i] - x[i]) * 0.05, ay = (hy[i] - y[i]) * 0.05, tg = 0;
+        if (on) {
+          var dx = x[i] - qx, dy = y[i] - qy, d2 = dx * dx + dy * dy;
+          if (d2 < rv2) {
+            var d = Math.sqrt(d2) + 1e-5;
+            if (d2 < r2 && !still) { var fl = (1 - d / rr) * 0.007; ax += dx / d * fl; ay += dy / d * fl; }
+            var q = 1 - d / rv; tg = q * q * (3 - 2 * q);
+            if (i >= ns) seen[i] = Math.min(1, seen[i] + tg * paint);
+          }
+        }
+        var nx = (vx[i] + ax) * 0.84, ny = (vy[i] + ay) * 0.84;
+        vx[i] = nx; vy[i] = ny; x[i] += nx; y[i] += ny;
+        var gl = glow[i] = Math.max(tg, glow[i] * 0.95);
+        // Something will look different next frame: the dot is moving, its glow is decaying, or its reveal is still accumulating.
+        if (nx * nx + ny * ny > 1e-8 || (gl > tg && gl > 0.02) || (tg > 0.1 && i >= ns && seen[i] < 1)) moving = true;
+        // Alpha bucket: scatter dots are always full ink; a portrait dot shows what the pointer has revealed plus the trail's glow.
+        counts[level[i] = i < ns ? top : Math.round(Math.min(1, seen[i] + 0.6 * gl) * top)]++;
+      }
+      for (i = 1, j = 0; i < LEVELS; i++) { var c = counts[i]; counts[i] = j; j += c; }   // start of each bucket; level 0 is invisible and skipped
+      for (i = 0; i < n; i++) if (level[i]) order[counts[level[i]]++] = i;                // now counts[lv] is the end of bucket lv
+
       ctx.clearRect(0, 0, W, W);
       ctx.fillStyle = o.ink;
-      cnt.fill(0);
-      if (base > 0) { ctx.globalAlpha = base; ctx.beginPath(); }
-      for (var i = 0; i < n; i++) {
-        var ax = (hx[i] - x[i]) * 0.05, ay = (hy[i] - y[i]) * 0.05, tg = 0;
-        if (p.on) {
-          var dx = x[i] - p.x, dy = y[i] - p.y, d2 = dx * dx + dy * dy;
-          if (d2 < r2 && !still) { var d = Math.sqrt(d2) + 1e-5, f = (1 - d / o.reach) * 0.007; ax += dx / d * f; ay += dy / d * f; }
-          if (d2 < v2) { var q = 1 - Math.sqrt(d2) / o.reveal; tg = q * q * (3 - 2 * q); }
-        }
-        vx[i] = (vx[i] + ax) * 0.84; vy[i] = (vy[i] + ay) * 0.84;
-        x[i] += vx[i]; y[i] += vy[i];
-        var gl = glow[i] = Math.max(tg, glow[i] * 0.965);
-        var X = x[i] * W, Y = y[i] * W;
-        if (base > 0) { ctx.moveTo(X + rad, Y); ctx.arc(X, Y, rad, 0, 6.2832); }
-        if (base < 1 && gl > 0.04) { var k = Math.min(LV - 1, gl * LV | 0); bx[k][cnt[k]] = X; by[k][cnt[k]++] = Y; }
-      }
-      if (base > 0) ctx.fill();
-      // Dots the pointer has passed near, drawn back in over the fading base.
-      for (var k2 = 0; k2 < LV; k2++) {
-        if (!cnt[k2]) continue;
-        ctx.globalAlpha = (1 - base) * Math.min(1, (k2 + 1.6) / LV);
+      for (var lv = 1, s0 = 0; lv <= top; s0 = counts[lv], lv++) {
+        if (counts[lv] === s0) continue;
+        ctx.globalAlpha = lv / top;
         ctx.beginPath();
-        for (var j = 0; j < cnt[k2]; j++) { ctx.moveTo(bx[k2][j] + rad, by[k2][j]); ctx.arc(bx[k2][j], by[k2][j], rad, 0, 6.2832); }
+        for (j = s0; j < counts[lv]; j++) {
+          i = order[j]; sd = side + swell * glow[i];
+          ctx.rect((x[i] + h) * scale - sd / 2, (y[i] + h) * scale - sd / 2, sd, sd);
+        }
         ctx.fill();
       }
       ctx.globalAlpha = 1;
@@ -150,9 +233,12 @@
       destroy: function () {
         dead = true; cancelAnimationFrame(raf);
         root.removeEventListener('resize', fit);
-        canvas.removeEventListener('pointermove', move); canvas.removeEventListener('pointerdown', move);
-        canvas.removeEventListener('pointerleave', leave); canvas.removeEventListener('pointerup', up);
+        root.removeEventListener('pointermove', move); root.removeEventListener('pointerdown', down);
+        root.removeEventListener('pointerout', out); root.removeEventListener('pointerup', up);
+        root.removeEventListener('pointercancel', cancel); root.removeEventListener('blur', off);
+        clearTimeout(lift); dismissHint();
         if (io) io.disconnect();
+        if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
       }
     };
   }
