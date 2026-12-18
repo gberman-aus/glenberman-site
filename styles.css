@@ -179,7 +179,7 @@ h1 {
   margin: 18px 0 0;
   font-size: 15.5px;
   line-height: 1.7;
-  text-align: justify;
+  text-align: left;
   color: var(--color-neutral-700);
 }
 
@@ -212,7 +212,7 @@ h2 {
 .pub-list li {
   font-size: 14.5px;
   line-height: 1.7;
-  text-align: justify;
+  text-align: left;
   color: var(--color-neutral-800);
   /* Hanging indent: runover lines tuck in, author names stay on the left edge. */
   padding-left: 1.4em;
@@ -257,15 +257,8 @@ footer a {
   color: var(--color-neutral-700);
   text-decoration: none;
 }
-/* push the link group to the right edge; email stays left */
-footer a:first-of-type { margin-left: auto; }
 footer a:hover { color: var(--color-accent-700); }
 footer a::after { content: "\2009\2197"; font-size: 11px; }  /* thin space + ↗ */
-
-/* — small screens: justified text gets gappy at narrow measures — */
-@media (max-width: 480px) {
-  .roles, .pub-list li { text-align: left; }
-}
 
 /* — print: black on white, clean margins, no link washes — */
 @media print {
