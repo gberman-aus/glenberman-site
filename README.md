@@ -23,7 +23,7 @@ publications"` and add an entry to its `items` list, e.g.:
 
 ```json
 {
-  "citation": "**Berman, G.** (2025). Title of the paper. *Name of the Venue.* doi.org/...",
+  "citation": "**Berman, G.**, & Coauthor, A. B. (2025). Title of the paper in sentence case. *Journal Name*, *12*(3), 45–67. [https://doi.org/...](https://doi.org/...)",
   "pdf": "https://link-to-the-pdf"
 }
 ```
