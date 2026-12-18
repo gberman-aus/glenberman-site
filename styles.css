@@ -220,6 +220,7 @@ h2 {
 }
 .pub-list strong { font-weight: 600; color: var(--color-text); }
 .pub-list a.pdf { color: var(--color-accent-700); }
+.pub-list a[href*="doi.org"] { overflow-wrap: anywhere; }
 
 .more { margin: 20px 0 0; font-size: 14.5px; }
 
